@@ -1,15 +1,14 @@
-"""Pure application rules. Lists are a deliberate small-deployment trade-off."""
 from collections import defaultdict
 from datetime import datetime, timezone
-from itertools import combinations
+from functools import cache
+from math import comb
 import json
-from uuid import NAMESPACE_URL, uuid5
 
 from pydantic import TypeAdapter
 
 from .models import (
-    ARTIFACTS, VERSIONED, CreateRequest, HashArtifact, Marking, MetadataArtifact,
-    KeywordArtifact, HostingReference, Package, PublicationType, Relation,
+    MAX_PACKAGE_OBJECTS, VERSIONED, CreateRequest, HashArtifact, MetadataArtifact,
+    KeywordArtifact, HostingReference, PublicationType, Relation,
     identifier, now, build_package,
 )
 
@@ -32,26 +31,14 @@ def canonical(obj):
     return json.dumps(obj.model_dump(mode="json"), sort_keys=True, separators=(",", ":"))
 
 
-def default_marking(organization):
-    return Marking(
-        id=f"Marking:{organization}:{uuid5(NAMESPACE_URL, 'media-intelligence/internal/' + organization)}",
-        created_by=organization, created_at=now(),
-        distribution="internal",
-    )
-
-
-def create(request: CreateRequest, organization: str, fallback: str):
+def create(request: CreateRequest, organization: str):
     data = dict(request.data)
-    reserved = {"id", "type", "created_by", "created_at", "version", "previous_version", "modified_at", "marking_id"}
+    reserved = {"id", "type", "created_by", "created_at", "version", "previous_version", "modified_at"}
     if reserved & data.keys():
         raise Rejected("Creation data contains server-managed fields")
     timestamp = now()
     data.update(id=identifier(request.type, organization), type=request.type,
                 created_by=organization, created_at=timestamp)
-    if request.type != "Marking":
-        data["marking_id"] = request.marking_id or fallback
-    elif request.marking_id is not None:
-        raise Rejected("A Marking cannot reference another Marking")
     if request.type in VERSIONED:
         data.update(version=1, previous_version=None, modified_at=timestamp)
     return parse(data)
@@ -65,36 +52,32 @@ def latest(objects):
     return selected
 
 
-def allows(marking, organization, communities):
-    if organization == marking.created_by:
-        return True
-    if marking.distribution == "internal":
-        return False
-    if marking.distribution == "global":
-        return True
-    members = {org for community in marking.communities for org in communities.get(community, [])}
-    return organization in set(marking.recipients) | members
-
-
-def available(obj, objects, organization, communities):
-    if isinstance(obj, Marking):
-        return allows(obj, organization, communities)
-    marking = next((x for x in objects if x.id == obj.marking_id and isinstance(x, Marking)), None)
-    return marking is not None and allows(marking, organization, communities)
-
-
-def visible(objects, organization, communities):
+def visible(objects, organization):
+    """Omit a relation if either endpoint is missing from this view."""
     current = latest(objects)
-    result = {i: obj for i, obj in current.items() if available(obj, objects, organization, communities)}
-    # Relations never expose endpoints which are unavailable to the organization.
+    by_key = {key(x): x for x in objects}
+    result = dict(current)
     for i, obj in list(result.items()):
         if isinstance(obj, Relation):
             for ref in (obj.source, obj.target):
-                endpoint = result.get(ref.id)
-                concrete = next((x for x in objects if key(x) == (ref.id, ref.version)), None) if ref.version else endpoint
-                if endpoint is None or concrete is None or not available(concrete, objects, organization, communities):
+                present = (ref.id, ref.version) in by_key if ref.version else ref.id in current
+                if not present:
                     result.pop(i, None)
                     break
+    return result
+
+
+def effective_public(objects, visibility, organization):
+    """Include a public relation only when both endpoints can be shared with the subscriber."""
+    current = latest(objects)
+    own = {i for i, obj in current.items() if obj.created_by == organization and visibility.get(i) == "public"}
+    result = set()
+    for i in own:
+        obj = current[i]
+        if isinstance(obj, Relation):
+            if not all(ref.id in own and current[ref.id].created_by == organization for ref in (obj.source, obj.target)):
+                continue
+        result.add(i)
     return result
 
 
@@ -112,10 +95,6 @@ def validate_set(objects):
         groups[obj.id].append(obj)
     current = latest(by_key.values())
     for obj in by_key.values():
-        if not isinstance(obj, Marking):
-            marking = current.get(obj.marking_id)
-            if not isinstance(marking, Marking):
-                raise Rejected("Required marking is missing")
         if obj.type in VERSIONED:
             chain = sorted(groups[obj.id], key=lambda x: x.version)
             if [x.version for x in chain] != list(range(1, chain[-1].version + 1)):
@@ -167,52 +146,40 @@ def new_version(objects, object_id, request, organization):
     return parse(data)
 
 
-def export_package(objects, request, organization, participants, communities):
-    if request.recipient not in participants or request.recipient == organization:
+def public_package(objects, visibility, organization, recipient):
+    """All effectively public own objects with complete version chains, for one subscriber."""
+    if recipient == organization:
         raise Rejected("Select a known remote recipient")
-    current = visible(objects, organization, communities)
-    by_key = {key(x): x for x in objects}
-    chosen = {}
-
-    def include(obj):
-        if key(obj) in chosen:
-            return
-        if obj.created_by != organization or not available(obj, objects, request.recipient, communities):
-            raise Rejected("Selection has an unavailable dependency")
-        chosen[key(obj)] = obj
-        if not isinstance(obj, Marking):
-            include(current[obj.marking_id])
-        if obj.type in VERSIONED:
-            for version in range(1, obj.version):
-                include(by_key[(obj.id, version)])
-        if isinstance(obj, Relation):
-            for ref in (obj.source, obj.target):
-                endpoint = by_key.get((ref.id, ref.version)) if ref.version else current.get(ref.id)
-                if endpoint is None:
-                    raise Rejected("Selection has an unavailable dependency")
-                include(endpoint)
-
-    for object_id in request.ids:
-        obj = current.get(object_id)
-        if obj is None:
-            raise Rejected("Selection is unavailable")
-        include(obj)
-    ordered = sorted(chosen.values(), key=key)
-    validate_set(ordered)
-    return build_package(sender=organization, recipient=request.recipient, objects=ordered)
+    ids = effective_public(objects, visibility, organization)
+    chosen = sorted((x for x in objects if x.id in ids), key=key)
+    if len(chosen) > MAX_PACKAGE_OBJECTS:
+        raise Rejected(f"More than {MAX_PACKAGE_OBJECTS} public publications; make fewer objects public")
+    validate_set(chosen)
+    return build_package(sender=organization, recipient=recipient, objects=chosen)
 
 
-def import_package(existing, package, verified_sender, organization, participants, communities):
-    if verified_sender not in participants or verified_sender == organization:
-        raise Rejected("Unknown remote sender")
-    if package.sender != verified_sender or package.recipient != organization:
-        raise Rejected("Sender or recipient does not match the authenticated exchange")
-    if any(obj.created_by != verified_sender for obj in package.objects):
-        raise Rejected("Transit of third-party publications is not supported")
-    validate_set(package.objects)
-    if any(not available(obj, package.objects, organization, communities) for obj in package.objects):
-        raise Rejected("Package contains content not released to this organization")
-    return merge(existing, package.objects)
+def pending_import(existing, package, provider, organization, subscribed):
+    if provider not in subscribed or provider == organization:
+        raise Rejected("Unknown provider")
+    if package.sender != provider or package.recipient != organization:
+        raise Rejected("Sender or recipient does not match the subscription")
+    if any(obj.created_by != provider for obj in package.objects):
+        raise Rejected("Redistribution of third-party publications is not supported")
+    incoming = validate_set(package.objects)
+    stored = {key(obj): obj for obj in existing}
+    additions = []
+    for obj in incoming:
+        previous = stored.get(key(obj))
+        if previous is None:
+            additions.append(obj)
+        elif canonical(previous) != canonical(obj):
+            raise Rejected("Conflicting publication under the same import key")
+    return additions
+
+
+def import_package(existing, package, provider, organization, subscribed):
+    additions = pending_import(existing, package, provider, organization, subscribed)
+    return [*existing, *additions], len(additions)
 
 
 def comparison_key(obj):
@@ -224,7 +191,7 @@ def comparison_key(obj):
         value = obj.value
         if obj.key == "created_at":
             value = datetime.fromisoformat(value.replace("Z", "+00:00")).astimezone(timezone.utc).isoformat()
-        # Numeric metadata values have a profile-defined type.
+        # A duration of 1 second must match 1.0 seconds.
         value_type = "number" if obj.key == "duration_seconds" else type(value).__name__
         return ("exact-metadata", obj.metadata_type, obj.key, value_type, value)
     if isinstance(obj, KeywordArtifact):
@@ -246,15 +213,65 @@ def context_paths(object_id, view):
     return paths
 
 
-def correlations(objects, organization, communities):
-    view = visible(objects, organization, communities)
-    buckets = defaultdict(list)
+def matches_endpoints(relation, source_id, target_id):
+    source, target = relation.source.id, relation.target.id
+
+    def matches(left, right):
+        return (source_id is None or source_id == left) and (target_id is None or target_id == right)
+
+    return matches(source, target) or (relation.relation_type == "related-to" and matches(target, source))
+
+
+def correlation_groups(view):
+    groups = defaultdict(list)
     for obj in view.values():
         match = comparison_key(obj)
         if match is not None:
-            buckets[match].append(obj)
-    for match in sorted(buckets, key=str):
-        for left, right in combinations(sorted(buckets[match], key=lambda x: x.id), 2):
-            yield {"left_id": left.id, "right_id": right.id, "rule": match[0], "rule_version": "1",
-                   "match_type": "exact-value", "left_contexts": context_paths(left.id, view),
-                   "right_contexts": context_paths(right.id, view)}
+            groups[match].append(obj.id)
+    return groups
+
+
+def correlation_items(view, groups, offset=0, limit=None):
+    @cache
+    def contexts(object_id):
+        return context_paths(object_id, view)
+
+    for match in sorted(groups, key=str):
+        group = groups[match]
+        pair_count = comb(len(group), 2)
+        if offset >= pair_count:
+            offset -= pair_count
+            continue
+        ids = sorted(group)
+        for left_index, left in enumerate(ids):
+            # Each left ID pairs with every ID after it in this group.
+            row_size = len(ids) - left_index - 1
+            if offset >= row_size:
+                offset -= row_size
+                continue
+            for right_index in range(left_index + 1 + offset, len(ids)):
+                right = ids[right_index]
+                yield {"left_id": left, "right_id": right, "rule": match[0], "rule_version": "1",
+                       "match_type": "exact-value", "left_contexts": contexts(left),
+                       "right_contexts": contexts(right)}
+                if limit is not None:
+                    limit -= 1
+                    if limit == 0:
+                        return
+            offset = 0
+
+
+def correlations(objects, organization):
+    view = visible(objects, organization)
+    yield from correlation_items(view, correlation_groups(view))
+
+
+def correlation_page(objects, organization, offset, limit):
+    view = visible(objects, organization)
+    groups = correlation_groups(view)
+    unsupported = sorted(obj.id for obj in view.values()
+                         if isinstance(obj, HashArtifact) and comparison_key(obj) is None)
+    return {"items": list(correlation_items(view, groups, offset, limit)),
+            "total": sum(comb(len(group), 2) for group in groups.values()),
+            "unsupported_observations": unsupported[offset:offset + limit],
+            "unsupported_total": len(unsupported), "unsupported_reason": "Robust hash comparison is not implemented"}

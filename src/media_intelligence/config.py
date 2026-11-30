@@ -1,38 +1,49 @@
-"""Small, static organization directory; no user or role management."""
 import json
 import os
 from pathlib import Path
+from urllib.parse import urlsplit
 from pydantic import Field, field_validator, model_validator
 from .models import Model, Org
 
 
-class Participant(Model):
-    token_sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
-    accept: bool = True
+class Subscription(Model):
+    url: str
+    key: str = Field(min_length=32, max_length=256)
+    enabled: bool = True
+
+    @field_validator("url")
+    @classmethod
+    def absolute_url(cls, value):
+        parts = urlsplit(value)
+        if parts.scheme not in {"http", "https"} or not parts.hostname or parts.username or parts.query or parts.fragment:
+            raise ValueError("url must be an absolute HTTP(S) URL without credentials, query and fragment")
+        return value.rstrip("/")
 
 
 class Settings(Model):
     organization: Org
     local_token: str = Field(min_length=32)
     database_url: str
-    participants: dict[str, Participant] = Field(default_factory=dict)
-    communities: dict[str, list[Org]] = Field(default_factory=dict)
+    subscriptions: dict[str, Subscription] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def directory(self):
         from pydantic import TypeAdapter
         adapter = TypeAdapter(Org)
-        for key in [*self.participants, *self.communities]:
-            adapter.validate_python(key)
-        if self.organization in self.participants:
-            raise ValueError("Do not register this organization as a remote participant")
-        hashes = [x.token_sha256 for x in self.participants.values()]
-        if len(hashes) != len(set(hashes)):
-            raise ValueError("Each participant needs a different incoming token")
-        import hashlib
-        if hashlib.sha256(self.local_token.encode()).hexdigest() in hashes:
-            raise ValueError("Local and remote credentials must differ")
+        for provider in self.subscriptions:
+            adapter.validate_python(provider)
+        if self.organization in self.subscriptions:
+            raise ValueError("Do not subscribe to this organization")
+        keys = [x.key for x in self.subscriptions.values()]
+        if len(keys) != len(set(keys)):
+            raise ValueError("Each subscription needs its own key")
+        if self.local_token in keys:
+            raise ValueError("Local token and subscription keys must differ")
         return self
+
+    @property
+    def providers(self):
+        return {name for name, sub in self.subscriptions.items() if sub.enabled}
 
 
 def load_settings():

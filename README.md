@@ -1,16 +1,14 @@
 # media-intelligence
 
-A small organization-scoped API for sharing and correlating media intelligence like hashes, metadata or keywords.
+Media Intelligence helps law enforcement teams check whether a photo or video recovered in one investigation has surfaced in another. Investigators can compare its file hash against observations from their own agency and participating partners, then follow a match to its source and any linked cases. The API also finds exact matches on metadata, keywords, and hosting references. Each agency controls which observations and case links it shares, and the original media files stay with the agency.
 
-## Start and run
+## Start a local instance
 
-From the repository root, create a local configuration for Docker Compose v2 on first setup:
+From the repository root, copy `.env.example` to `.env`. Set `ORGANIZATION_ID` (the examples use `org-a`). Run the following command twice, using one value for `POSTGRES_PASSWORD` and the other for `LOCAL_API_TOKEN`.
 
 ```sh
-cp .env.example .env
+python3 -c 'import secrets; print(secrets.token_hex(32))'
 ```
-
-Set `ORGANIZATION_ID` in `.env` (the examples use `org-a`). Generate two independent secrets by running `python -c "import secrets; print(secrets.token_hex(32))"` twice. Set `POSTGRES_PASSWORD` to one value and `LOCAL_API_TOKEN` to the other.
 
 ```sh
 docker compose up --build -d
@@ -20,106 +18,39 @@ export API_URL="http://localhost:${API_PORT:-8000}"
 curl -fsS "$API_URL/health/ready"
 ```
 
-Compose starts PostgreSQL and runs migrations before starting the API. Once the API responds with `{"status":"ready"}`, run the examples below in the same shell. The interactive API reference is at [localhost:8000/docs](http://localhost:8000/docs) on the default port. To stop the stack and keep the database volume, run `docker compose down`. See the [deployment guide](docs/deployment.md) for updates and backups.
+Compose runs the migrations before starting the API. Once the readiness check returns `{"status":"ready"}`, try the example below in the same shell. The [interactive API docs](http://localhost:8000/docs) use port 8000 by default.
 
-## Ingest artifacts
+## Record two observations and find their match
 
-Each submission records an observation. The service assigns its ID, organization and publication time. The two examples below record separate synthetic observations of the same SHA-256 digest so you can see them match in the correlation section. Each uses its own idempotency key. Retry the same submission with the same key to get the original observation back.
-
-### With the HTTP API
+This example submits the same synthetic SHA-256 digest twice with different observation times. Each submission gets its own retry key so you can rerun the example without adding more records.
 
 ```sh
-curl -fsS "$API_URL/artifacts/hashes" \
-  -H "Authorization: Bearer $LOCAL_API_TOKEN" \
-  -H 'Content-Type: application/json' \
-  -H 'Idempotency-Key: test-hash-api' \
-  -d '{"algorithm":"sha256","value":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","calculated_at":"2026-01-01T00:00:00Z"}'
+for day in 01 02; do
+  curl -fsS "$API_URL/artifacts/hashes" \
+    -H "Authorization: Bearer $LOCAL_API_TOKEN" \
+    -H "Idempotency-Key: readme-hash-$day" \
+    --json "{\"algorithm\":\"sha256\",\"value\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"calculated_at\":\"2026-01-${day}T00:00:00Z\"}"
+  echo
+done
+
+curl -fsS "$API_URL/correlations" -H "Authorization: Bearer $LOCAL_API_TOKEN" | python3 -m json.tool
 ```
 
-The response contains the new `HashArtifact`, including its `id`. The other artifact routes are `/artifacts/metadata`, `/artifacts/keywords` and `/artifacts/hosting-references`. Their fields are documented in the [profile guide](docs/profile.md).
+On a fresh database you'll see one pair in `items`. Its `left_id` and `right_id` are the IDs from the two submissions. The rule is `exact-hash` because both records have the same algorithm and digest. The context lists are empty until you link the observations to media instances.
 
-### With the Python client
+## Use the Python client
 
-Install the client from the repository root in a Python 3.12+ virtual environment:
-
-```sh
-python -m venv .venv
-. .venv/bin/activate
-python -m pip install -e .
-```
+Install the package in a Python 3.12+ environment with `python -m pip install -e .`. To read the same match from Python, use the variables exported above.
 
 ```python
 import os
 from media_intelligence.client import MediaIntelligenceClient
 
 api = MediaIntelligenceClient(os.environ["API_URL"], os.environ["LOCAL_API_TOKEN"])
-observation = api.create_object(
-    "HashArtifact",
-    {"algorithm": "sha256", "value": "a" * 64, "calculated_at": "2026-01-02T00:00:00Z"},
-    idempotency_key="test-hash-python",
-)
-print(observation["id"])
+for match in api.correlations()["items"]:
+    print(match["rule"], match["left_id"], match["right_id"])
 ```
 
-By default, both artifacts receive the organization's internal marking. To ingest an artifact for exchange, supply a sharing marking at creation as shown below.
+Both observations start private. To let another organization pull one of them, follow the [exchange walkthrough](docs/exchange.md). For other artifact types, versioning, and matching rules, see the [data profile](docs/profile.md).
 
-## Share data
-
-To send an observation from `org-a` to `org-b`, configure each instance's `config/directory.json` with the other organization as an accepted participant. Each receiver issues a distinct incoming bearer token for its peer and stores that token's SHA-256 hex digest. For example, on A, replace the placeholder below with the digest of the token A issued to B. On B, use `org-a` and the digest of the token B issued to A. Recreate each API container with `docker compose up -d --force-recreate api` after editing its directory.
-
-```json
-{
-  "participants": {
-    "org-b": {"accept": true, "token_sha256": "<64 lowercase hex characters>"}
-  },
-  "communities": {}
-}
-```
-
-On A, run this Python example in the client environment from the previous section. It creates a marking that permits release to B, assigns it to a new hash observation, then writes the export response to a file. The package includes the marking B needs to interpret the observation.
-
-```python
-import json
-import os
-from pathlib import Path
-from media_intelligence.client import MediaIntelligenceClient
-
-api = MediaIntelligenceClient(os.environ["API_URL"], os.environ["LOCAL_API_TOKEN"])
-marking = api.create_object(
-    "Marking",
-    {"distribution": "community", "recipients": ["org-b"], "allow_redistribution": False},
-    idempotency_key="readme-org-b-marking",
-)
-shared = api.create_object(
-    "HashArtifact",
-    {"algorithm": "sha256", "value": "b" * 64, "calculated_at": "2026-01-03T00:00:00Z"},
-    marking_id=marking["id"],
-    idempotency_key="readme-org-b-hash",
-)
-package = api.export_package("org-b", [shared["id"]])
-Path("package.json").write_text(json.dumps(package), encoding="utf-8")
-```
-
-From the directory containing `package.json`, set `RECIPIENT_API_URL` to B's HTTPS endpoint or trusted tunnel URL and `PEER_TOKEN` to the token B issued to A. Send the package to B:
-
-```sh
-curl -fsS "$RECIPIENT_API_URL/exchange/import" \
-  -H "Authorization: Bearer $PEER_TOKEN" \
-  -H 'Content-Type: application/json' \
-  --data-binary @package.json
-```
-
-B returns `accepted` when it inserts publications and `already-present` when it already has every version in the package. To include case or media context, select the relevant relation IDs for export as well. See the [exchange guide](docs/exchange.md) for dependency rules and verified file imports.
-
-## Correlate observations
-
-After running both ingestion examples, query A for matching observations. You can run this before configuring a peer:
-
-```sh
-curl -fsS "$API_URL/correlations?offset=0&limit=20" \
-  -H "Authorization: Bearer $LOCAL_API_TOKEN" | python -m json.tool
-```
-
-On a fresh instance, `total` is `1`. The entry in `items` contains the two observation IDs as `left_id` and `right_id`, with `rule` set to `exact-hash` and `match_type` set to `exact-value`. The timestamps differ, but the algorithm and digest match. The context lists are empty until you link the observations to media instances.
-
-Correlations also include visible observations imported from accepted peers. Metadata matches on type, key and typed value, keywords on source and text, and hosting references on the exact resource string. Robust hashes appear in `unsupported_observations`. See the [comparison rules](docs/profile.md#comparison-rules-version-1) for details.
+Run `docker compose down` to stop the instance and keep its data. See [deployment and development](docs/deployment.md) for updates, backups, and tests.

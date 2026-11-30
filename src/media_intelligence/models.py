@@ -1,4 +1,4 @@
-"""The complete wire profile. No database or HTTP dependencies."""
+"""Package.model_json_schema() generates the schema in schemas/package.schema.json."""
 from datetime import datetime, timezone
 import re
 from typing import Annotated, Literal, Union
@@ -7,10 +7,12 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictFloat, StrictInt, StrictStr, field_validator, model_validator
 
 PROFILE = "media-intelligence"
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "2.0"
 Org = Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")]
 Text = Annotated[str, Field(min_length=1, max_length=1024)]
-KINDS = {"HashArtifact", "MetadataArtifact", "KeywordArtifact", "HostingReference", "MediaInstance", "Case", "Series", "Infrastructure", "Marking", "Relation"}
+MAX_PACKAGE_OBJECTS = 5000
+Visibility = Literal["public", "private"]
+KINDS = {"HashArtifact", "MetadataArtifact", "KeywordArtifact", "HostingReference", "MediaInstance", "Case", "Series", "Infrastructure", "Relation"}
 ARTIFACTS = {"HashArtifact", "MetadataArtifact", "KeywordArtifact", "HostingReference"}
 CONTEXTS = {"MediaInstance", "Case", "Series", "Infrastructure"}
 VERSIONED = CONTEXTS | {"Relation"}
@@ -70,33 +72,8 @@ class Publication(Model):
         return self
 
 
-class Marking(Publication):
-    type: Literal["Marking"] = "Marking"
-    distribution: Literal["internal", "community", "connected_communities", "global"]
-    recipients: list[Org] = Field(default_factory=list, max_length=100)
-    communities: list[Org] = Field(default_factory=list, max_length=100)
-    allow_redistribution: StrictBool = False
-
-    @model_validator(mode="after")
-    def recipient_rule(self):
-        self.recipients = sorted(set(self.recipients))
-        self.communities = sorted(set(self.communities))
-        if self.distribution in {"internal", "global"} and (self.recipients or self.communities):
-            raise ValueError("Internal/global markings cannot contain recipient restrictions")
-        if self.distribution in {"community", "connected_communities"} and not (self.recipients or self.communities):
-            raise ValueError("Community markings need explicit recipients or communities")
-        return self
-
-
 class Object(Publication):
-    marking_id: str
-
-    @field_validator("marking_id")
-    @classmethod
-    def marking_reference(cls, value):
-        if parse_identifier(value)[0] != "Marking":
-            raise ValueError("Expected a Marking identifier")
-        return value
+    pass
 
 
 class HashArtifact(Object):
@@ -234,28 +211,27 @@ class Relation(Versioned):
         return self
 
 
-PublicationType = Annotated[Union[Marking, HashArtifact, MetadataArtifact, KeywordArtifact, HostingReference, MediaInstance, Case, Series, Infrastructure, Relation], Field(discriminator="type")]
+PublicationType = Annotated[Union[HashArtifact, MetadataArtifact, KeywordArtifact, HostingReference, MediaInstance, Case, Series, Infrastructure, Relation], Field(discriminator="type")]
 
 
 class Package(Model):
     profile: Literal["media-intelligence"]
-    schema_version: Literal["1.0"]
+    schema_version: Literal["2.0"]
     package_id: UUID
     created_at: datetime
     sender: Org
     recipient: Org
-    objects: list[PublicationType] = Field(min_length=1, max_length=2000)
+    objects: list[PublicationType] = Field(max_length=MAX_PACKAGE_OBJECTS)
 
 
 class CreateRequest(Model):
-    """Convenience input; full type-specific validation happens before persistence."""
-    type: Literal["HashArtifact", "MetadataArtifact", "KeywordArtifact", "HostingReference", "MediaInstance", "Case", "Series", "Infrastructure", "Marking", "Relation"]
-    marking_id: str | None = None
+    type: Literal["HashArtifact", "MetadataArtifact", "KeywordArtifact", "HostingReference", "MediaInstance", "Case", "Series", "Infrastructure", "Relation"]
+    visibility: Visibility = "private"
     data: dict = Field(default_factory=dict)
 
 
 class BatchRequest(Model):
-    marking_id: str | None = None
+    visibility: Visibility | None = None
     items: list[CreateRequest] = Field(min_length=1, max_length=500)
 
     @model_validator(mode="after")
@@ -270,9 +246,12 @@ class VersionRequest(Model):
     changes: dict
 
 
-class ExportRequest(Model):
+class VisibilityRequest(Model):
+    visibility: Visibility
+
+
+class SubscriberRequest(Model):
     recipient: Org
-    ids: list[str] = Field(min_length=1, max_length=500)
 
 
 def build_package(**fields):

@@ -1,6 +1,4 @@
-"""Synchronous Python client for the Media Intelligence HTTP API.
-
-Example:
+"""List hash observations on a local instance::
 
     import os
     from media_intelligence.client import MediaIntelligenceClient
@@ -82,23 +80,28 @@ class MediaIntelligenceClient:
     def package_schema(self) -> dict:
         return self._request("GET", "/schema/package")
 
-    def create_object(self, type: str, data: dict, *, marking_id: str | None = None,
+    def create_object(self, type: str, data: dict, *, visibility: str | None = None,
                       idempotency_key: str | None = None) -> dict:
-        """Create any publication type using its type-specific fields."""
-        return self._request("POST", "/objects", body={"type": type, "data": data, "marking_id": marking_id},
-                             headers={"Idempotency-Key": idempotency_key})
+        """Create any publication type using its type-specific fields. New objects are private."""
+        body = {"type": type, "data": data}
+        if visibility is not None:
+            body["visibility"] = visibility
+        return self._request("POST", "/objects", body=body, headers={"Idempotency-Key": idempotency_key})
 
-    def create_artifact_batch(self, items: list[dict], *, marking_id: str | None = None,
+    def create_artifact_batch(self, items: list[dict], *, visibility: str | None = None,
                               idempotency_key: str | None = None) -> list[dict]:
         """Submit artifact creation requests together. Each item contains type and data."""
-        return self._request("POST", "/artifacts/batch", body={"items": items, "marking_id": marking_id},
-                             headers={"Idempotency-Key": idempotency_key})
+        body = {"items": items}
+        if visibility is not None:
+            body["visibility"] = visibility
+        return self._request("POST", "/artifacts/batch", body=body, headers={"Idempotency-Key": idempotency_key})
 
     def list_objects(self, *, type: str | None = None, created_by: str | None = None,
                      algorithm: str | None = None, value: str | None = None,
-                     offset: int = 0, limit: int = 100) -> dict:
+                     visibility: str | None = None, offset: int = 0, limit: int = 100) -> dict:
         return self._request("GET", "/objects", query={"type": type, "created_by": created_by,
-                             "algorithm": algorithm, "value": value, "offset": offset, "limit": limit})
+                             "algorithm": algorithm, "value": value, "visibility": visibility,
+                             "offset": offset, "limit": limit})
 
     def get_object(self, object_id: str) -> dict:
         return self._request("GET", "/objects/" + quote(object_id, safe=""))
@@ -111,6 +114,14 @@ class MediaIntelligenceClient:
         return self._request("POST", f"/objects/{quote(object_id, safe='')}/versions",
                              body={"expected_version": expected_version, "changes": changes})
 
+    def get_visibility(self, object_id: str) -> dict:
+        return self._request("GET", f"/objects/{quote(object_id, safe='')}/visibility")
+
+    def set_visibility(self, object_id: str, visibility: str) -> dict:
+        """Change sharing for all versions of an object owned by this instance."""
+        return self._request("PUT", f"/objects/{quote(object_id, safe='')}/visibility",
+                             body={"visibility": visibility})
+
     def list_relations(self, *, source_id: str | None = None, target_id: str | None = None,
                        include_inactive: bool = False, offset: int = 0, limit: int = 100) -> dict:
         return self._request("GET", "/relations", query={"source_id": source_id, "target_id": target_id,
@@ -119,10 +130,23 @@ class MediaIntelligenceClient:
     def correlations(self, *, offset: int = 0, limit: int = 100) -> dict:
         return self._request("GET", "/correlations", query={"offset": offset, "limit": limit})
 
-    def export_package(self, recipient: str, ids: list[str]) -> dict:
-        return self._request("POST", "/exchange/export", body={"recipient": recipient, "ids": ids})
+    def issue_subscriber_key(self, recipient: str) -> dict:
+        """Create or replace the key for one recipient instance. The key is returned once."""
+        return self._request("POST", "/subscribers", body={"recipient": recipient})
 
-    def import_package(self, package: dict, *, verified_sender: str | None = None) -> dict:
-        """Supply verified_sender for local file imports. Omit it for peer transfers."""
-        return self._request("POST", "/exchange/import", body=package,
-                             headers={"X-Verified-Sender": verified_sender})
+    def list_subscribers(self) -> dict:
+        return self._request("GET", "/subscribers")
+
+    def revoke_subscriber_key(self, recipient: str) -> dict:
+        return self._request("DELETE", f"/subscribers/{quote(recipient, safe='')}")
+
+    def public_package(self) -> dict:
+        """Retrieve the public objects of a provider. Create the client with a subscription key."""
+        return self._request("GET", "/exchange/public")
+
+    def list_subscriptions(self) -> dict:
+        return self._request("GET", "/subscriptions")
+
+    def pull(self, provider: str) -> dict:
+        """Ask the local instance to import the provider's public objects."""
+        return self._request("POST", f"/subscriptions/{quote(provider, safe='')}/pull")

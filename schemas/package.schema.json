@@ -23,10 +23,6 @@
           "title": "Created At",
           "type": "string"
         },
-        "marking_id": {
-          "title": "Marking Id",
-          "type": "string"
-        },
         "version": {
           "default": 1,
           "minimum": 1,
@@ -62,7 +58,6 @@
         "id",
         "created_by",
         "created_at",
-        "marking_id",
         "modified_at",
         "name"
       ],
@@ -90,10 +85,6 @@
         "created_at": {
           "format": "date-time",
           "title": "Created At",
-          "type": "string"
-        },
-        "marking_id": {
-          "title": "Marking Id",
           "type": "string"
         },
         "algorithm": {
@@ -149,7 +140,6 @@
         "id",
         "created_by",
         "created_at",
-        "marking_id",
         "algorithm",
         "value",
         "calculated_at"
@@ -180,10 +170,6 @@
           "title": "Created At",
           "type": "string"
         },
-        "marking_id": {
-          "title": "Marking Id",
-          "type": "string"
-        },
         "resource": {
           "maxLength": 4096,
           "minLength": 1,
@@ -200,7 +186,6 @@
         "id",
         "created_by",
         "created_at",
-        "marking_id",
         "resource",
         "observed_at"
       ],
@@ -228,10 +213,6 @@
         "created_at": {
           "format": "date-time",
           "title": "Created At",
-          "type": "string"
-        },
-        "marking_id": {
-          "title": "Marking Id",
           "type": "string"
         },
         "version": {
@@ -296,7 +277,6 @@
         "id",
         "created_by",
         "created_at",
-        "marking_id",
         "modified_at",
         "channel",
         "name"
@@ -327,10 +307,6 @@
           "title": "Created At",
           "type": "string"
         },
-        "marking_id": {
-          "title": "Marking Id",
-          "type": "string"
-        },
         "value": {
           "maxLength": 1024,
           "minLength": 1,
@@ -351,77 +327,10 @@
         "id",
         "created_by",
         "created_at",
-        "marking_id",
         "value",
         "source"
       ],
       "title": "KeywordArtifact",
-      "type": "object"
-    },
-    "Marking": {
-      "additionalProperties": false,
-      "properties": {
-        "id": {
-          "title": "Id",
-          "type": "string"
-        },
-        "type": {
-          "const": "Marking",
-          "default": "Marking",
-          "title": "Type",
-          "type": "string"
-        },
-        "created_by": {
-          "pattern": "^[a-z][a-z0-9-]{0,47}$",
-          "title": "Created By",
-          "type": "string"
-        },
-        "created_at": {
-          "format": "date-time",
-          "title": "Created At",
-          "type": "string"
-        },
-        "distribution": {
-          "enum": [
-            "internal",
-            "community",
-            "connected_communities",
-            "global"
-          ],
-          "title": "Distribution",
-          "type": "string"
-        },
-        "recipients": {
-          "items": {
-            "pattern": "^[a-z][a-z0-9-]{0,47}$",
-            "type": "string"
-          },
-          "maxItems": 100,
-          "title": "Recipients",
-          "type": "array"
-        },
-        "communities": {
-          "items": {
-            "pattern": "^[a-z][a-z0-9-]{0,47}$",
-            "type": "string"
-          },
-          "maxItems": 100,
-          "title": "Communities",
-          "type": "array"
-        },
-        "allow_redistribution": {
-          "default": false,
-          "title": "Allow Redistribution",
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "id",
-        "created_by",
-        "created_at",
-        "distribution"
-      ],
-      "title": "Marking",
       "type": "object"
     },
     "MediaInstance": {
@@ -445,10 +354,6 @@
         "created_at": {
           "format": "date-time",
           "title": "Created At",
-          "type": "string"
-        },
-        "marking_id": {
-          "title": "Marking Id",
           "type": "string"
         },
         "version": {
@@ -489,7 +394,6 @@
         "id",
         "created_by",
         "created_at",
-        "marking_id",
         "modified_at",
         "media_type"
       ],
@@ -517,10 +421,6 @@
         "created_at": {
           "format": "date-time",
           "title": "Created At",
-          "type": "string"
-        },
-        "marking_id": {
-          "title": "Marking Id",
           "type": "string"
         },
         "metadata_type": {
@@ -577,7 +477,6 @@
         "id",
         "created_by",
         "created_at",
-        "marking_id",
         "metadata_type",
         "key",
         "value",
@@ -634,10 +533,6 @@
         "created_at": {
           "format": "date-time",
           "title": "Created At",
-          "type": "string"
-        },
-        "marking_id": {
-          "title": "Marking Id",
           "type": "string"
         },
         "version": {
@@ -709,7 +604,6 @@
         "id",
         "created_by",
         "created_at",
-        "marking_id",
         "modified_at",
         "relation_type",
         "source",
@@ -739,10 +633,6 @@
         "created_at": {
           "format": "date-time",
           "title": "Created At",
-          "type": "string"
-        },
-        "marking_id": {
-          "title": "Marking Id",
           "type": "string"
         },
         "version": {
@@ -786,7 +676,6 @@
         "id",
         "created_by",
         "created_at",
-        "marking_id",
         "modified_at",
         "name",
         "description"
@@ -803,7 +692,7 @@
       "type": "string"
     },
     "schema_version": {
-      "const": "1.0",
+      "const": "2.0",
       "title": "Schema Version",
       "type": "string"
     },
@@ -836,7 +725,6 @@
             "HostingReference": "#/$defs/HostingReference",
             "Infrastructure": "#/$defs/Infrastructure",
             "KeywordArtifact": "#/$defs/KeywordArtifact",
-            "Marking": "#/$defs/Marking",
             "MediaInstance": "#/$defs/MediaInstance",
             "MetadataArtifact": "#/$defs/MetadataArtifact",
             "Relation": "#/$defs/Relation",
@@ -845,9 +733,6 @@
           "propertyName": "type"
         },
         "oneOf": [
-          {
-            "$ref": "#/$defs/Marking"
-          },
           {
             "$ref": "#/$defs/HashArtifact"
           },
@@ -877,8 +762,7 @@
           }
         ]
       },
-      "maxItems": 2000,
-      "minItems": 1,
+      "maxItems": 5000,
       "title": "Objects",
       "type": "array"
     }
