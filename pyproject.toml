@@ -9,7 +9,8 @@ description = "Organization-scoped media observations with public and private ob
 requires-python = ">=3.12"
 dependencies = [
   "pydantic==2.11.4", "fastapi>=0.115,<1", "uvicorn>=0.34,<1",
-  "sqlalchemy>=2.0,<3", "psycopg[binary]>=3.2,<4", "alembic>=1.15,<2"
+  "opentelemetry-api>=1.40,<1.46", "opentelemetry-sdk>=1.40,<1.46",
+  "sqlalchemy>=2.0,<3", "psycopg[binary]>=3.2,<4", "alembic>=1.15,<2",
 ]
 
 [project.optional-dependencies]
